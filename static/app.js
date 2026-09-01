@@ -3,12 +3,110 @@ let currentData = null;
 let currentWordIndex = 0;
 let userInput = [];
 let audio = null;
+let authToken = null;
 
 // API base URL
 const API_BASE = '/api';
 
+// Cookie utility functions
+function setCookie(name, value, days) {
+    const expires = new Date();
+    expires.setTime(expires.getTime() + days * 24 * 60 * 60 * 1000);
+    document.cookie = `${name}=${value};expires=${expires.toUTCString()};path=/;SameSite=Strict`;
+}
+
+function getCookie(name) {
+    const nameEQ = name + "=";
+    const ca = document.cookie.split(';');
+    for (let i = 0; i < ca.length; i++) {
+        let c = ca[i];
+        while (c.charAt(0) === ' ') c = c.substring(1, c.length);
+        if (c.indexOf(nameEQ) === 0) return c.substring(nameEQ.length, c.length);
+    }
+    return null;
+}
+
+function deleteCookie(name) {
+    document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 UTC;path=/;`;
+}
+
+// Google OAuth callback
+function handleCredentialResponse(response) {
+    authToken = response.credential;
+    
+    // Verify token with backend
+    fetch(`${API_BASE}/verify-token`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ token: authToken })
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) {
+            // Store token in cookie (31 days)
+            setCookie('authToken', authToken, 31);
+            // Show app, hide login
+            document.getElementById('login-screen').style.display = 'none';
+            document.getElementById('app-content').style.display = 'block';
+            init();
+        } else {
+            document.getElementById('login-error').textContent = 'Access denied. Only authorized accounts can access this app.';
+        }
+    })
+    .catch(err => {
+        console.error('Auth error:', err);
+        document.getElementById('login-error').textContent = 'Authentication failed. Please try again.';
+    });
+}
+
+// Check for existing auth on load
+window.addEventListener('load', () => {
+    const savedToken = getCookie('authToken');
+    if (savedToken) {
+        authToken = savedToken;
+        // Verify it's still valid
+        fetch(`${API_BASE}/verify-token`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+            },
+            body: JSON.stringify({ token: authToken })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) {
+                document.getElementById('login-screen').style.display = 'none';
+                document.getElementById('app-content').style.display = 'block';
+                init();
+            } else {
+                // Token invalid, clear it
+                deleteCookie('authToken');
+                authToken = null;
+            }
+        })
+        .catch(() => {
+            deleteCookie('authToken');
+            authToken = null;
+        });
+    }
+});
+
+// Logout handler
+function setupLogout() {
+    document.getElementById('logout-btn').addEventListener('click', () => {
+        deleteCookie('authToken');
+        authToken = null;
+        location.reload();
+    });
+}
+
 // Initialize app
 async function init() {
+    setupLogout();
     await loadNext();
     setupEventListeners();
 }
@@ -110,8 +208,18 @@ async function loadNext() {
     showLoading(true);
     
     try {
-        const response = await fetch(`${API_BASE}/next`);
+        const response = await fetch(`${API_BASE}/next`, {
+            headers: {
+                'Authorization': `Bearer ${authToken}`
+            }
+        });
         currentData = await response.json();
+        
+        if (currentData.error === 'Unauthorized') {
+            deleteCookie('authToken');
+            location.reload();
+            return;
+        }
         
         currentWordIndex = 0;
         userInput = [];
@@ -151,32 +259,32 @@ function updateTypingDisplay(input) {
     if (hasTrailingSpace && inputWords.length < currentData.words.length) {
         // After space: show all typed words as green, next word as yellow
         for (let i = 0; i < inputWords.length && i < currentData.words.length; i++) {
-            html += `<span class="word px-4 py-2 rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
+            html += `<span class="word rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
         }
         
         // Show next word as yellow (current target)
         if (inputWords.length < currentData.words.length) {
-            html += `<span class="word current px-4 py-2 rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length]}</span>`;
+            html += `<span class="word current rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length]}</span>`;
         }
         
         // Remaining words (gray)
         for (let i = inputWords.length + 1; i < currentData.words.length; i++) {
-            html += `<span class="word px-4 py-2 rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
+            html += `<span class="word rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
         }
     } else {
         // While typing: show completed words as green, current word as yellow
         for (let i = 0; i < inputWords.length - 1 && i < currentData.words.length; i++) {
-            html += `<span class="word px-4 py-2 rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
+            html += `<span class="word rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
         }
         
         // Current word being typed (yellow)
         if (inputWords.length > 0 && inputWords.length <= currentData.words.length) {
-            html += `<span class="word current px-4 py-2 rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length - 1]}</span>`;
+            html += `<span class="word current rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length - 1]}</span>`;
         }
         
         // Remaining words (gray)
         for (let i = inputWords.length; i < currentData.words.length; i++) {
-            html += `<span class="word px-4 py-2 rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
+            html += `<span class="word rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
         }
     }
     
@@ -193,9 +301,12 @@ async function showReviewPhase() {
     document.getElementById('vocab-translation').classList.remove('hidden');
     
     // Get translation
-    const translationResponse = await fetch(`${API_BASE}/translate`, {
+    const translationResponse = await fetch(`${API_BASE}/translate`, { 
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+        },
         body: JSON.stringify({text: currentData.text})
     });
     const translationData = await translationResponse.json();
@@ -269,7 +380,10 @@ async function playAudio(text) {
     try {
         const response = await fetch(`${API_BASE}/audio`, {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+            },
             body: JSON.stringify({text})
         });
         const data = await response.json();
@@ -292,7 +406,10 @@ async function banWord(word) {
     try {
         const response = await fetch(`${API_BASE}/ban-word`, {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+            },
             body: JSON.stringify({word})
         });
         const data = await response.json();
@@ -309,7 +426,10 @@ async function submitReview(rating) {
     try {
         const response = await fetch(`${API_BASE}/review`, {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+            },
             body: JSON.stringify({
                 rating,
                 card: currentData.card_dict,
@@ -350,4 +470,5 @@ function decodeHtml(html) {
 }
 
 // Start the app
-init();
+// Don't auto-init - wait for auth
+// init();

@@ -12,8 +12,9 @@ import textwrap
 from datetime import datetime, timezone, timedelta
 import sqlite3
 
-import pykakasi
+from sudachipy import tokenizer, dictionary
 import nagisa
+import jaconv
 
 from jamdict import Jamdict
 from fsrs import FSRS, Card, Rating, ReviewLog
@@ -23,7 +24,7 @@ from bs4 import BeautifulSoup
 from functools import lru_cache
 
 scheduler = FSRS()
-kks = pykakasi.kakasi()
+tokenizer_obj = dictionary.Dictionary(dict="full").create()
 jam = Jamdict()
 
 con = sqlite3.connect("jpy.db", check_same_thread=False)
@@ -109,7 +110,7 @@ class Engine:
                 }
             ],
             # model="gpt-4o"
-            model="deepseek-chat"
+            model="deepseek-v4-flash"
         )
 
         text = chat_completion.choices[0].message.content
@@ -141,10 +142,16 @@ class Engine:
 def get_parsed_str(text:str) -> tuple [list[str], str]:
     # tagger = nagisa.Tagger(single_word_list=[vocab['word']])
     # conv = tagger.tagging(text).words
-    tagger = Tagger('-Owakati')
-    conv = tagger.parse(text)
-    kata = " ".join ([str (x.feature.kana) for x in tagger(text)])
-    hira = " ".join(["".join([y['hira'] for y in kks.convert(str(x))]) for x in tagger(text)])
+    # tagger = Tagger('-Owakati')
+    # conv = tagger.parse(text)
+    # kata = " ".join ([str (x.feature.kana) for x in tagger(text)])
+    
+    # Use sudachipy for hiragana conversion
+    morphemes = tokenizer_obj.tokenize(text)
+    kata = " ".join([m.reading_form() for m in morphemes])
+    hira = " ".join([jaconv.kata2hira(m.reading_form()) for m in morphemes])
+    conv = " ".join([m.surface() for m in morphemes])
+    
     return [kata, hira], conv
         
 
