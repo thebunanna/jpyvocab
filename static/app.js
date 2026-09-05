@@ -259,32 +259,32 @@ function updateTypingDisplay(input) {
     if (hasTrailingSpace && inputWords.length < currentData.words.length) {
         // After space: show all typed words as green, next word as yellow
         for (let i = 0; i < inputWords.length && i < currentData.words.length; i++) {
-            html += `<span class="word rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
+            html += `<span class="word pr-[1px] rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
         }
         
         // Show next word as yellow (current target)
         if (inputWords.length < currentData.words.length) {
-            html += `<span class="word current rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length]}</span>`;
+            html += `<span class="word current pr-[1px] rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length]}</span>`;
         }
         
         // Remaining words (gray)
         for (let i = inputWords.length + 1; i < currentData.words.length; i++) {
-            html += `<span class="word rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
+            html += `<span class="word pr-[1px] rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
         }
     } else {
         // While typing: show completed words as green, current word as yellow
         for (let i = 0; i < inputWords.length - 1 && i < currentData.words.length; i++) {
-            html += `<span class="word rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
+            html += `<span class="word pr-[1px] rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
         }
         
         // Current word being typed (yellow)
         if (inputWords.length > 0 && inputWords.length <= currentData.words.length) {
-            html += `<span class="word current rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length - 1]}</span>`;
+            html += `<span class="word current pr-[1px] rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length - 1]}</span>`;
         }
         
         // Remaining words (gray)
         for (let i = inputWords.length; i < currentData.words.length; i++) {
-            html += `<span class="word rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
+            html += `<span class="word pr-[1px] rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
         }
     }
     
