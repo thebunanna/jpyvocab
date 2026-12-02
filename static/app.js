@@ -2,136 +2,167 @@
 let currentData = null;
 let currentWordIndex = 0;
 let userInput = [];
-let audio = null;
-let authToken = null;
+let initialized = false;
 
 // API base URL
 const API_BASE = '/api';
 
-// Cookie utility functions
-function setCookie(name, value, days) {
-    const expires = new Date();
-    expires.setTime(expires.getTime() + days * 24 * 60 * 60 * 1000);
-    document.cookie = `${name}=${value};expires=${expires.toUTCString()};path=/;SameSite=Strict`;
+// Auth: the server sets an HttpOnly session cookie after a one-time Google
+// Sign-In, so the frontend never stores tokens. fetch() sends the cookie
+// automatically (same origin).
+function showApp() {
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('app-content').style.display = 'block';
+    init();
 }
 
-function getCookie(name) {
-    const nameEQ = name + "=";
-    const ca = document.cookie.split(';');
-    for (let i = 0; i < ca.length; i++) {
-        let c = ca[i];
-        while (c.charAt(0) === ' ') c = c.substring(1, c.length);
-        if (c.indexOf(nameEQ) === 0) return c.substring(nameEQ.length, c.length);
-    }
-    return null;
+function showLogin(message = '') {
+    document.getElementById('app-content').style.display = 'none';
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('login-error').textContent = message;
 }
 
-function deleteCookie(name) {
-    document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 UTC;path=/;`;
-}
-
-// Google OAuth callback
-function handleCredentialResponse(response) {
-    authToken = response.credential;
-    
-    // Verify token with backend
-    fetch(`${API_BASE}/verify-token`, {
+// Wrapper for API calls: JSON in/out, bounces to login on 401/403.
+async function api(path, body) {
+    const opts = body === undefined ? {} : {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authToken}`
-        },
-        body: JSON.stringify({ token: authToken })
-    })
-    .then(res => res.json())
-    .then(data => {
-        if (data.success) {
-            // Store token in cookie (31 days)
-            setCookie('authToken', authToken, 31);
-            // Show app, hide login
-            document.getElementById('login-screen').style.display = 'none';
-            document.getElementById('app-content').style.display = 'block';
-            init();
-        } else {
-            document.getElementById('login-error').textContent = 'Access denied. Only authorized accounts can access this app.';
-        }
-    })
-    .catch(err => {
-        console.error('Auth error:', err);
-        document.getElementById('login-error').textContent = 'Authentication failed. Please try again.';
-    });
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    };
+    const res = await fetch(`${API_BASE}${path}`, opts);
+    if (res.status === 401 || res.status === 403) {
+        showLogin('Session expired. Please sign in again.');
+        throw new Error('Unauthorized');
+    }
+    if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
+    return res.json();
 }
 
-// Check for existing auth on load
-window.addEventListener('load', () => {
-    const savedToken = getCookie('authToken');
-    if (savedToken) {
-        authToken = savedToken;
-        // Verify it's still valid
-        fetch(`${API_BASE}/verify-token`, {
+// Google Sign-In callback
+async function handleCredentialResponse(response) {
+    try {
+        const res = await fetch(`${API_BASE}/login`, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${authToken}`
-            },
-            body: JSON.stringify({ token: authToken })
-        })
-        .then(res => res.json())
-        .then(data => {
-            if (data.success) {
-                document.getElementById('login-screen').style.display = 'none';
-                document.getElementById('app-content').style.display = 'block';
-                init();
-            } else {
-                // Token invalid, clear it
-                deleteCookie('authToken');
-                authToken = null;
-            }
-        })
-        .catch(() => {
-            deleteCookie('authToken');
-            authToken = null;
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ credential: response.credential }),
         });
+        const data = await res.json();
+        if (data.success) {
+            showApp();
+        } else {
+            showLogin('Access denied. Only authorized accounts can access this app.');
+        }
+    } catch (err) {
+        console.error('Auth error:', err);
+        showLogin('Authentication failed. Please try again.');
+    }
+}
+
+// Check for an existing session on load
+window.addEventListener('load', async () => {
+    try {
+        const res = await fetch(`${API_BASE}/me`);
+        const data = await res.json();
+        if (data.dev) showDevBanner();
+        if (data.authenticated) showApp();
+    } catch (err) {
+        console.error('Session check failed:', err);
     }
 });
 
+// Visible marker so dev mode (auth bypass) is never mistaken for production.
+function showDevBanner() {
+    const banner = document.createElement('div');
+    banner.textContent = 'DEV MODE: auth bypassed';
+    banner.className = 'fixed top-0 left-0 right-0 z-[100] bg-red-700 text-white text-xs text-center py-0.5 pointer-events-none';
+    document.body.appendChild(banner);
+}
+
 // Logout handler
 function setupLogout() {
-    document.getElementById('logout-btn').addEventListener('click', () => {
-        deleteCookie('authToken');
-        authToken = null;
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+        await fetch(`${API_BASE}/logout`, { method: 'POST' });
         location.reload();
     });
 }
 
 // Initialize app
 async function init() {
+    if (initialized) return;
+    initialized = true;
     setupLogout();
+    setupViewportHandler();
     await loadNext();
     setupEventListeners();
+}
+
+// Keep the fixed input bar above the on-screen keyboard.
+// On many mobile browsers (notably iOS Safari) the keyboard overlays the page
+// without shrinking the layout viewport, so `position: fixed; bottom: 0` and
+// `dvh` units don't respond. The VisualViewport API reports the actually
+// visible area, letting us translate the input bar up above the keyboard.
+function setupViewportHandler() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const inputBar = document.getElementById('input-bar');
+    if (!inputBar) return;
+
+    const update = () => {
+        // Only apply on mobile layout (input bar is fixed). On md+ it's static.
+        if (window.getComputedStyle(inputBar).position !== 'fixed') {
+            inputBar.style.transform = '';
+            return;
+        }
+        // Amount of the layout viewport hidden below the visual viewport
+        // (i.e. the keyboard height, plus any offset from scrolling).
+        const offset = Math.round(window.innerHeight - vv.height - vv.offsetTop);
+        inputBar.style.transform = offset > 0 ? `translateY(-${offset}px)` : '';
+        // Keyboard covers the home indicator, so drop the safe-area padding.
+        // (On Android with interactive-widget=resizes-content the layout
+        // viewport shrinks instead, offset stays 0, and only this check differs.)
+        const keyboardOpen = offset > 0 || (vv.height < window.screen.height * 0.75 && document.activeElement?.id === 'word-input');
+        inputBar.classList.toggle('keyboard-open', keyboardOpen);
+    };
+
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    update();
 }
 
 // Setup event listeners
 function setupEventListeners() {
     const wordInput = document.getElementById('word-input');
     
-    // Handle word input
-    wordInput.addEventListener('keydown', async (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            const words = wordInput.value.trim().split(/\s+/).filter(w => w);
-            if (words.length >= currentData.words.length) {
-                userInput = words;
-                await showReviewPhase();
-            }
-        } else if (e.key === 'Escape') {
-            await loadNext();
+    // Submit typed sentence (Enter on desktop, "Go" on mobile keyboards, or Check button)
+    document.getElementById('input-bar').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        // Ignore repeat submits once review is showing or a card is loading
+        if (loadNextPromise || !document.getElementById('review-phase').classList.contains('hidden')) return;
+        const words = splitWords(wordInput.value);
+        const needed = currentData.words.length;
+        if (words.length >= needed) {
+            userInput = words;
+            await showReviewPhase();
+        } else {
+            setTypingHint(`${words.length} / ${needed} words. Type ${needed - words.length} more before checking.`, true);
+            wordInput.classList.remove('shake');
+            void wordInput.offsetWidth; // restart animation
+            wordInput.classList.add('shake');
+            wordInput.focus();
         }
     });
+
+    wordInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') loadNext();
+    });
+
+    document.getElementById('skip-typing').addEventListener('click', () => loadNext());
 
     // Handle typing display update
     wordInput.addEventListener('input', (e) => {
         updateTypingDisplay(e.target.value);
+        updateWordCount(e.target.value);
     });
 
     // Navigation buttons
@@ -151,8 +182,12 @@ function setupEventListeners() {
 
     // Audio replay
     document.getElementById('replay-audio').addEventListener('click', async () => {
+        unlockAudio();
         await playAudio(currentData.text);
     });
+
+    // Skip without rating (mobile equivalent of Escape)
+    document.getElementById('skip-review').addEventListener('click', () => loadNext());
 
     // Ban word
     document.getElementById('ban-word').addEventListener('click', async () => {
@@ -204,22 +239,26 @@ function setupEventListeners() {
 }
 
 // Load next card
-async function loadNext() {
+// Only one card load at a time: repeated Skip/Escape/rating taps while a load
+// is in flight reuse it instead of fetching (and swapping in) another card.
+let loadNextPromise = null;
+function loadNext() {
+    if (!loadNextPromise) {
+        setReviewControlsEnabled(false);
+        loadNextPromise = loadNextInner().finally(() => {
+            loadNextPromise = null;
+            setReviewControlsEnabled(true);
+        });
+    }
+    return loadNextPromise;
+}
+
+async function loadNextInner() {
     showLoading(true);
     
     try {
-        const response = await fetch(`${API_BASE}/next`, {
-            headers: {
-                'Authorization': `Bearer ${authToken}`
-            }
-        });
-        currentData = await response.json();
-        
-        if (currentData.error === 'Unauthorized') {
-            deleteCookie('authToken');
-            location.reload();
-            return;
-        }
+        audioEl.pause();
+        currentData = await api('/next');
         
         currentWordIndex = 0;
         userInput = [];
@@ -237,7 +276,9 @@ async function loadNext() {
         document.getElementById('vocab-word').classList.add('hidden');
         document.getElementById('vocab-translation').classList.add('hidden');
         
+        prefetchAudio(currentData.text).catch(() => {});
         updateTypingDisplay('');
+        updateWordCount('');
         document.getElementById('word-input').focus();
         
     } catch (error) {
@@ -246,6 +287,27 @@ async function loadNext() {
     } finally {
         showLoading(false);
     }
+}
+
+// Split typed input on any whitespace (incl. full-width IME space U+3000)
+function splitWords(value) {
+    return value.trim().split(/\s+/).filter(w => w);
+}
+
+function setTypingHint(text, isError = false) {
+    const hint = document.getElementById('typing-hint');
+    hint.textContent = text;
+    hint.classList.toggle('text-red-400', isError);
+    hint.classList.toggle('text-gray-400', !isError);
+}
+
+function updateWordCount(value) {
+    if (!currentData) return;
+    const count = splitWords(value).length;
+    const needed = currentData.words.length;
+    setTypingHint(count >= needed
+        ? `${count} / ${needed} words. Ready, press Enter or Check.`
+        : `${count} / ${needed} words`);
 }
 
 // Update typing display
@@ -259,32 +321,32 @@ function updateTypingDisplay(input) {
     if (hasTrailingSpace && inputWords.length < currentData.words.length) {
         // After space: show all typed words as green, next word as yellow
         for (let i = 0; i < inputWords.length && i < currentData.words.length; i++) {
-            html += `<span class="word pr-[1px] rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
+            html += `<span class="word px-1.5 py-0.5 rounded-lg font-medium bg-green-600 text-white">${escapeHtml(currentData.words[i])}</span>`;
         }
         
         // Show next word as yellow (current target)
         if (inputWords.length < currentData.words.length) {
-            html += `<span class="word current pr-[1px] rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length]}</span>`;
+            html += `<span class="word current px-1.5 py-0.5 rounded-lg font-bold bg-yellow-500 text-gray-900">${escapeHtml(currentData.words[inputWords.length])}</span>`;
         }
         
         // Remaining words (gray)
         for (let i = inputWords.length + 1; i < currentData.words.length; i++) {
-            html += `<span class="word pr-[1px] rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
+            html += `<span class="word px-1.5 py-0.5 rounded-lg font-medium bg-gray-600 text-gray-300">${escapeHtml(currentData.words[i])}</span>`;
         }
     } else {
         // While typing: show completed words as green, current word as yellow
         for (let i = 0; i < inputWords.length - 1 && i < currentData.words.length; i++) {
-            html += `<span class="word pr-[1px] rounded-lg font-medium bg-green-600 text-white">${currentData.words[i]}</span>`;
+            html += `<span class="word px-1.5 py-0.5 rounded-lg font-medium bg-green-600 text-white">${escapeHtml(currentData.words[i])}</span>`;
         }
         
         // Current word being typed (yellow)
         if (inputWords.length > 0 && inputWords.length <= currentData.words.length) {
-            html += `<span class="word current pr-[1px] rounded-lg font-bold bg-yellow-500 text-gray-900">${currentData.words[inputWords.length - 1]}</span>`;
+            html += `<span class="word current px-1.5 py-0.5 rounded-lg font-bold bg-yellow-500 text-gray-900">${escapeHtml(currentData.words[inputWords.length - 1])}</span>`;
         }
         
         // Remaining words (gray)
         for (let i = inputWords.length; i < currentData.words.length; i++) {
-            html += `<span class="word pr-[1px] rounded-lg font-medium bg-gray-600 text-gray-300">${currentData.words[i]}</span>`;
+            html += `<span class="word px-1.5 py-0.5 rounded-lg font-medium bg-gray-600 text-gray-300">${escapeHtml(currentData.words[i])}</span>`;
         }
     }
     
@@ -293,30 +355,30 @@ function updateTypingDisplay(input) {
 
 // Show review phase
 async function showReviewPhase() {
+    // Must run synchronously inside the submit gesture so iOS allows the
+    // later (post-network) play() call on the same element.
+    unlockAudio();
+
     document.getElementById('typing-phase').classList.add('hidden');
     document.getElementById('review-phase').classList.remove('hidden');
-    
-    // Show vocab info
     document.getElementById('vocab-word').classList.remove('hidden');
     document.getElementById('vocab-translation').classList.remove('hidden');
-    
-    // Get translation
-    const translationResponse = await fetch(`${API_BASE}/translate`, { 
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authToken}`
-        },
-        body: JSON.stringify({text: currentData.text})
-    });
-    const translationData = await translationResponse.json();
-    
-    // Auto-play audio
-    await playAudio(currentData.text);
 
-    currentData.translation = translationData.translated;
-    
+    // Render immediately; translation and audio fill in as they arrive.
+    const card = currentData;
+    card.translation = null;
     updateWordDisplay();
+    window.scrollTo(0, 0);
+
+    playAudio(card.text);
+    try {
+        const translationData = await api('/translate', {text: card.text});
+        card.translation = decodeHtml(translationData.translated);
+    } catch (error) {
+        console.error('Error translating:', error);
+        card.translation = '(translation failed)';
+    }
+    if (currentData === card) updateWordDisplay(); // ignore if user moved on
 }
 
 // Update word display in review phase
@@ -324,9 +386,9 @@ function updateWordDisplay() {
     // Update word navigation display
     const wordsHtml = currentData.words.map((word, idx) => {
         const classes = idx === currentWordIndex 
-            ? 'word current px-4 py-2 rounded-lg font-bold bg-yellow-500 text-gray-900 cursor-pointer'
-            : 'word px-4 py-2 rounded-lg font-medium bg-gray-600 text-gray-200 cursor-pointer hover:-translate-y-0.5 hover:bg-gray-500';
-        return `<span class="${classes}" data-word-index="${idx}">${word}</span>`;
+            ? 'word current px-2.5 py-1 rounded-lg font-bold bg-yellow-500 text-gray-900 cursor-pointer'
+            : 'word px-2.5 py-1 rounded-lg font-medium bg-gray-600 text-gray-200 cursor-pointer hover:-translate-y-0.5 hover:bg-gray-500';
+        return `<span class="${classes}" data-word-index="${idx}">${escapeHtml(word)}</span>`;
     }).join('');
     document.getElementById('sentence-words').innerHTML = wordsHtml;
     
@@ -356,9 +418,9 @@ function updateWordDisplay() {
     
     if (userInput.length > currentWordIndex) {
         document.getElementById('input-comparison').innerHTML = `
-            <strong class="text-indigo-400">Your input:</strong> ${userInput[currentWordIndex]}<br>
-            <strong class="text-indigo-400">Hiragana:</strong> ${currentData.hiragana[currentWordIndex]}<br>
-            <strong class="text-indigo-400">Katakana:</strong> ${currentData.katakana[currentWordIndex]}
+            <strong class="text-indigo-400">Your input:</strong> ${escapeHtml(userInput[currentWordIndex])}<br>
+            <strong class="text-indigo-400">Hiragana:</strong> ${escapeHtml(currentData.hiragana[currentWordIndex])}<br>
+            <strong class="text-indigo-400">Katakana:</strong> ${escapeHtml(currentData.katakana[currentWordIndex])}
         `;
     }
     
@@ -367,52 +429,73 @@ function updateWordDisplay() {
     
     // Vocab and card info
     document.getElementById('vocab-info').innerHTML = `
-        <strong class="text-indigo-400">Vocab:</strong> ${currentData.vocab.word} (${currentData.vocab.hira}) - ${currentData.vocab.translated}
+        <strong class="text-indigo-400">Vocab:</strong> ${escapeHtml(currentData.vocab.word)} (${escapeHtml(currentData.vocab.hira)}) - ${escapeHtml(currentData.vocab.translated)}
     `;
     document.getElementById('card-info').innerHTML = `
         <strong class="text-indigo-400">Card:</strong> Scheduled: ${currentData.card.scheduled_days} days | State: ${currentData.card.state} | Reps: ${currentData.card.reps}
     `;
 }
 
-// Play audio
+// --- Audio ---------------------------------------------------------------
+// One persistent element: iOS only lets an element play() after async work
+// if that same element was first played during a user gesture.
+const audioEl = new Audio();
+audioEl.preload = 'auto';
+let audioCache = { text: null, promise: null };
+
+// ~50ms silent WAV used to unlock audio playback inside a user gesture.
+const SILENT_WAV = (() => {
+    const samples = 400, buf = new ArrayBuffer(44 + samples), v = new DataView(buf);
+    const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); v.setUint32(4, 36 + samples, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true);
+    v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, samples, true);
+    for (let i = 0; i < samples; i++) v.setUint8(44 + i, 128);
+    return 'data:audio/wav;base64,' + btoa(String.fromCharCode(...new Uint8Array(buf)));
+})();
+
+let audioUnlocked = false;
+function unlockAudio() {
+    if (audioUnlocked) return;
+    audioUnlocked = true;
+    audioEl.src = SILENT_WAV;
+    audioEl.play().catch(() => { audioUnlocked = false; });
+}
+
+// Fetch TTS once per sentence; reused by auto-play and replay.
+function prefetchAudio(text) {
+    if (audioCache.text !== text) {
+        const promise = api('/audio', {text}).then(d => `data:audio/mp3;base64,${d.audio}`);
+        promise.catch(() => { if (audioCache.promise === promise) audioCache = { text: null, promise: null }; });
+        audioCache = { text, promise };
+    }
+    return audioCache.promise;
+}
+
 async function playAudio(text) {
-    showLoading(true);
+    const btn = document.getElementById('replay-audio');
+    btn.disabled = true;
+    btn.classList.add('opacity-50');
     try {
-        const response = await fetch(`${API_BASE}/audio`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${authToken}`
-            },
-            body: JSON.stringify({text})
-        });
-        const data = await response.json();
-        
-        // Play audio from base64
-        if (audio) {
-            audio.pause();
-        }
-        audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
-        await audio.play();
+        const src = await prefetchAudio(text);
+        if (currentData && currentData.text !== text) return; // moved on
+        audioEl.pause();
+        audioEl.src = src;
+        audioEl.currentTime = 0;
+        await audioEl.play();
     } catch (error) {
         console.error('Error playing audio:', error);
     } finally {
-        showLoading(false);
+        btn.disabled = false;
+        btn.classList.remove('opacity-50');
     }
 }
 
 // Ban word
 async function banWord(word) {
     try {
-        const response = await fetch(`${API_BASE}/ban-word`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${authToken}`
-            },
-            body: JSON.stringify({word})
-        });
-        const data = await response.json();
+        const data = await api('/ban-word', {word});
         
         document.getElementById('ban-status').textContent = `Banned: ${data.banned ? 'Yes' : 'No'}`;
     } catch (error) {
@@ -421,31 +504,35 @@ async function banWord(word) {
 }
 
 // Submit review
+// Guards against double taps on mobile: a second tap would otherwise rate the
+// same card twice and load a second card that replaces the first.
+let reviewInFlight = false;
+
+function setReviewControlsEnabled(enabled) {
+    document.querySelectorAll('.rating-btn, #skip-review, #skip-typing').forEach(btn => {
+        btn.disabled = !enabled;
+        btn.classList.toggle('opacity-50', !enabled);
+    });
+}
+
 async function submitReview(rating) {
+    if (reviewInFlight || loadNextPromise || !currentData) return;
+    reviewInFlight = true;
+    setReviewControlsEnabled(false);
     showLoading(true);
     try {
-        const response = await fetch(`${API_BASE}/review`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${authToken}`
-            },
-            body: JSON.stringify({
-                rating,
-                card: currentData.card_dict,
-                vocab_id: currentData.vocab.id
-            })
+        await api('/review', {
+            rating,
+            card: currentData.card_dict,
+            vocab_id: currentData.vocab.id
         });
-        
-        if (response.ok) {
-            await loadNext();
-        } else {
-            alert('Error submitting review');
-        }
+        await loadNext();
     } catch (error) {
         console.error('Error submitting review:', error);
         alert('Error submitting review');
     } finally {
+        reviewInFlight = false;
+        setReviewControlsEnabled(!loadNextPromise);
         showLoading(false);
     }
 }

@@ -197,6 +197,7 @@ def get_detailed(text: str, size: int = 40):
                                                 *[x for x in textwrap.wrap(str(entries[0].senses), width=size)]])
                         break
             except requests.exceptions.HTTPError as e:
+                print (e)
                 continue
             except AttributeError as e:
                 continue
